@@ -239,6 +239,11 @@ class LinearAttention(Module):
                                     "attention masks"))
         if key_lengths is not None:
             K = K * key_lengths.float_matrix[:, :, None, None]
+            values_masked = values * key_lengths.float_matrix[:, :, None, None]
+            S = key_lengths.float_matrix.sum(dim=1).view(-1, 1, 1)
+        else:
+            values_masked = values
+            S = keys.shape[1]
 
         # Compute the KV matrix, namely the dot product of keys and values so
         # that we never explicitly compute the attention matrix and thus
@@ -250,6 +255,84 @@ class LinearAttention(Module):
 
         # Finally compute and return the new values
         V = torch.einsum("nlhd,nhmd,nlh->nlhm", Q, KV, Z)
+
+        return V.contiguous()
+
+
+class MagnitudeAwareLinearAttention(Module):
+    """Implement Magnitude-Aware Linear Attention (MALA).
+
+    MALA modifies the computation of Linear Attention to fully incorporate the
+    Query's magnitude.
+
+    Arguments
+    ---------
+        feature_map: callable, a callable that applies the feature map to the
+                     last dimension of a tensor (default: elu(x)+1)
+        eps: float, a small number to ensure the numerical stability of the
+             denominator (default: 1e-6)
+        event_dispatcher: str or EventDispatcher instance to be used by this
+                          module for dispatching events (default: the default
+                          global dispatcher)
+    """
+    def __init__(self, query_dimensions, feature_map=None, eps=1e-6):
+        super(MagnitudeAwareLinearAttention, self).__init__()
+        self.feature_map = (
+            feature_map(query_dimensions) if feature_map else
+            elu_feature_map(query_dimensions)
+        )
+        self.eps = eps
+
+    def forward(self, queries, keys, values, attn_mask, query_lengths,
+                key_lengths):
+        # Apply the feature map to the queries and keys
+
+        self.feature_map.new_feature_map(queries.device)
+        Q = self.feature_map.forward_queries(queries)
+        K = self.feature_map.forward_keys(keys)
+
+
+        # Apply the key padding mask and make sure that the attn_mask is
+        # all_ones
+        if attn_mask is not None:
+            if not attn_mask.all_ones:
+                raise RuntimeError(("LinearAttention does not support arbitrary "
+                                    "attention masks"))
+        if key_lengths is not None:
+            K = K * key_lengths.float_matrix[:, :, None, None]
+            values_masked = values * key_lengths.float_matrix[:, :, None, None]
+            S = key_lengths.float_matrix.sum(dim=1).view(-1, 1, 1)
+        else:
+            values_masked = values
+            S = keys.shape[1]
+
+        # Compute the KV matrix, namely the dot product of keys and values so
+        # that we never explicitly compute the attention matrix and thus
+        # decrease the complexity
+        KV = torch.einsum("nshd,nshm->nhmd", K, values)
+
+        # Calculate sum of keys (phi(K))
+        sum_K = K.sum(dim=1) # (N, H, D)
+
+        # Calculate dot product of Q and sum_K
+        Q_dot_sumK = torch.einsum("nlhd,nhd->nlh", Q, sum_K) # (N, L, H)
+
+        # Calculate beta
+        beta = 1.0 + 1.0 / (Q_dot_sumK + self.eps) # (N, L, H)
+
+        # Calculate gamma
+        gamma = Q_dot_sumK / S # (N, L, H)
+
+        # Calculate term 1: beta * (Q * KV)
+        # Q: (N, L, H, D), KV: (N, H, D, Dv) -> (N, L, H, Dv)
+        term1 = torch.einsum("nlhd,nhmd->nlhm", Q, KV)
+        term1 = beta.unsqueeze(-1) * term1
+
+        # Calculate term 2: gamma * sum(V)
+        sum_V = values_masked.sum(dim=1) # (N, H, Dv)
+        term2 = gamma.unsqueeze(-1) * sum_V.unsqueeze(1) # (N, L, H, Dv)
+
+        V = term1 - term2
 
         return V.contiguous()
     
@@ -382,7 +465,7 @@ def get_linear_attention_layers(
 ):
     if dtype is None:
         dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
-    if model == 'linear_attention':
+    if model == 'linear_attention' or model == 'mala':
 
         if d_model % nheads != 0:
             raise ValueError(f"nheads {nheads} must divide d_model {d_model}!")
@@ -406,8 +489,13 @@ def get_linear_attention_layers(
 
 
         def attention_layer_creator():
+            if model == 'mala':
+                attention = MagnitudeAwareLinearAttention(query_dimensions=d_model // nheads, feature_map=feature_map_func)
+            else:
+                attention = LinearAttention(query_dimensions=d_model // nheads, feature_map=feature_map_func)
+
             return AttentionLayer(
-                attention=LinearAttention(query_dimensions=d_model // nheads, feature_map=feature_map_func),
+                attention=attention,
                 d_model=d_model,
                 n_heads=nheads,
                 d_keys=d_model // nheads,

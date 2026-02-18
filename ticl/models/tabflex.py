@@ -88,7 +88,7 @@ class TabFlex(nn.Module):
             src = self.input_ln(src)
             
         # output = self.linear_attention(src, src_mask)
-        if self.model in ['linear_attention']:
+        if self.model in ['linear_attention', 'mala']:
             src = src.permute(1, 0, 2) # (seq_len, batch_size, emsize) -> (batch_size, seq_len, emsize)
             # the linear attention layers is written for batch_first = True
             output = self.linear_attention(src, single_eval_pos)

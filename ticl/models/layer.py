@@ -2,7 +2,9 @@ from functools import partial
 
 import torch
 import torch.nn as nn
-from torch.nn.modules.transformer import (Dropout, LayerNorm, Linear, Module, Optional, Tensor,
+from typing import Optional
+from torch import Tensor
+from torch.nn.modules.transformer import (Dropout, LayerNorm, Linear, Module,
                                           _get_activation_fn)
 from torch.utils.checkpoint import checkpoint
 from torch.nn import MultiheadAttention
