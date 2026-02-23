@@ -2,13 +2,17 @@ from functools import partial
 
 import torch
 import torch.nn as nn
-from torch.nn.modules.transformer import (Dropout, LayerNorm, Linear, Module, Optional, Tensor,
-                                          _get_activation_fn)
+from torch.nn import Dropout, LayerNorm, Linear, Module, TransformerEncoder, MultiheadAttention
+from torch import Tensor
+from typing import Optional
 from torch.utils.checkpoint import checkpoint
-from torch.nn import MultiheadAttention
 
-import torch
-from torch.nn import Dropout, LayerNorm, Linear, Module, TransformerEncoder
+def _get_activation_fn(activation):
+    if activation == "relu":
+        return nn.functional.relu
+    elif activation == "gelu":
+        return nn.functional.gelu
+    raise RuntimeError("activation should be relu/gelu, not {}".format(activation))
 
 
 class BiAttentionEncoderLayer(Module):
